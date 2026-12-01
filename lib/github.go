@@ -320,9 +320,7 @@ func (g *GithubClient) AssignPullRequestToUser(pullRequestNodeID, login string) 
 
 	var mutation struct {
 		AddAssigneesToAssignable struct {
-			Assignable struct {
-				ID githubv4.String
-			} `graphql:"assignable"`
+			ClientMutationID githubv4.String
 		} `graphql:"addAssigneesToAssignable(input: $input)"`
 	}
 	input := AddAssigneesToAssignableInput{
