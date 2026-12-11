@@ -220,7 +220,7 @@ func handleProjectV2Item(event EventPayload) {
 					fmt.Println("No project item node ID")
 					break
 				}
-				itemDetails, err := ghClient.FetchStatusAndStartDate(event.ProjectV2Item.NodeID)
+				itemDetails, err := ghClient.FetchProjectItem(event.ProjectV2Item.NodeID)
 				if err != nil {
 					log.Println("Error here", err)
 					return
@@ -254,11 +254,84 @@ func handleProjectV2Item(event EventPayload) {
 					)
 					if err != nil {
 						log.Println(err)
+					} else if toUpdate == "Start date" {
+						today := time.Now().UTC().Format("2006-01-02")
+						copyStartDateToIssue(itemDetails.IssueID, today)
 					}
 				}
+			case "Size":
+				itemDetails, err := ghClient.FetchProjectItem(event.ProjectV2Item.NodeID)
+				if err != nil {
+					log.Println(err)
+					return
+				}
+				copySizeToIssueEffort(itemDetails.IssueID, itemDetails.Size)
 			}
+		case "date":
+			if projectFieldName(fieldNodeID) != "Start date" {
+				break
+			}
+			itemDetails, err := ghClient.FetchProjectItem(event.ProjectV2Item.NodeID)
+			if err != nil {
+				log.Println(err)
+				return
+			}
+			copyStartDateToIssue(itemDetails.IssueID, itemDetails.StartDate)
 		}
 	}
+}
+
+func projectFieldName(fieldNodeID string) string {
+	switch f := projectDetails.FieldsByID[fieldNodeID].(type) {
+	case lib.SingleSelectField:
+		return f.Name
+	case lib.Field:
+		return f.Name
+	}
+	return ""
+}
+
+func copyStartDateToIssue(issueID, date string) {
+	field, ok := projectDetails.IssueFields["Start date"]
+	if issueID == "" || !ok {
+		return
+	}
+	value := lib.IssueFieldCreateOrUpdateInput{FieldID: githubv4.ID(field.ID)}
+	if date != "" {
+		value.DateValue = &date
+	}
+	if err := ghClient.SetOrClearIssueFieldValue(issueID, value); err != nil {
+		log.Printf("Failed to copy Start date %q to issue %s: %v", date, issueID, err)
+		return
+	}
+	fmt.Printf("Copied Start date %q to issue %s\n", date, issueID)
+}
+
+func copySizeToIssueEffort(issueID, size string) {
+	field, ok := projectDetails.IssueFields["Effort"]
+	if issueID == "" || !ok {
+		return
+	}
+	effort, known := lib.EffortForSize(size)
+	if !known {
+		fmt.Printf("No Effort agreed for Size %q, leaving issue %s alone\n", size, issueID)
+		return
+	}
+	value := lib.IssueFieldCreateOrUpdateInput{FieldID: githubv4.ID(field.ID)}
+	if effort != "" {
+		optionID, ok := field.Options[effort]
+		if !ok {
+			log.Printf("Issue field Effort has no option %q", effort)
+			return
+		}
+		id := githubv4.ID(optionID)
+		value.SingleSelectOptionID = &id
+	}
+	if err := ghClient.SetOrClearIssueFieldValue(issueID, value); err != nil {
+		log.Printf("Failed to copy Size %q as Effort to issue %s: %v", size, issueID, err)
+		return
+	}
+	fmt.Printf("Copied Size %q as Effort %q to issue %s\n", size, effort, issueID)
 }
 
 func main() {

@@ -20,6 +20,7 @@ type ProjectDetails struct {
 	FieldsByID   map[string]interface{}
 	FieldsByName map[string]interface{}
 	TypeMapping  *TypeMapping
+	IssueFields  map[string]IssueField
 
 	// SingleSelectFields map[string]SingleSelectField
 	// Fields             map[string]Node
@@ -50,6 +51,26 @@ type ProjectItem struct {
 	Status    string
 	StartDate string
 	EndDate   string
+	Size      string
+	// IssueID is empty when the item is a pull request or a draft issue.
+	IssueID string
+}
+
+type IssueField struct {
+	ID      string
+	Options map[string]string
+}
+
+type SetIssueFieldValueInput struct {
+	IssueID     githubv4.ID                     `json:"issueId"`
+	IssueFields []IssueFieldCreateOrUpdateInput `json:"issueFields"`
+}
+
+type IssueFieldCreateOrUpdateInput struct {
+	FieldID              githubv4.ID  `json:"fieldId"`
+	DateValue            *string      `json:"dateValue,omitempty"`
+	SingleSelectOptionID *githubv4.ID `json:"singleSelectOptionId,omitempty"`
+	Delete               *bool        `json:"delete,omitempty"`
 }
 
 func NewGithubClient() *GithubClient {
@@ -86,7 +107,7 @@ func (g *GithubClient) UpdateProjectItem(projectID, itemID, fieldID string, valu
 	return g.client.Mutate(g.ctx, &query, input, nil)
 }
 
-func (g *GithubClient) FetchStatusAndStartDate(projectItemID string) (*ProjectItem, error) {
+func (g *GithubClient) FetchProjectItem(projectItemID string) (*ProjectItem, error) {
 	var query struct {
 		Node struct {
 			ID            githubv4.String
@@ -108,6 +129,16 @@ func (g *GithubClient) FetchStatusAndStartDate(projectItemID string) (*ProjectIt
 						UpdatedAt githubv4.Date
 					} `graphql:"... on ProjectV2ItemFieldDateValue"`
 				} `graphql:"currentEndDate: fieldValueByName(name: \"End date\")"`
+				CurrentSize struct {
+					ProjectV2ItemFieldSingleSelectValue struct {
+						Name githubv4.String
+					} `graphql:"... on ProjectV2ItemFieldSingleSelectValue"`
+				} `graphql:"currentSize: fieldValueByName(name: \"Size\")"`
+				Content struct {
+					Issue struct {
+						ID githubv4.String
+					} `graphql:"... on Issue"`
+				}
 			} `graphql:"... on ProjectV2Item"`
 		} `graphql:"node(id: $projectItemID)"`
 	}
@@ -125,6 +156,8 @@ func (g *GithubClient) FetchStatusAndStartDate(projectItemID string) (*ProjectIt
 		Status:    string(query.Node.ProjectV2Item.CurrentStatus.ProjectV2ItemFieldSingleSelectValue.Name),
 		StartDate: string(startDateStr),
 		EndDate:   string(endDateStr),
+		Size:      string(query.Node.ProjectV2Item.CurrentSize.ProjectV2ItemFieldSingleSelectValue.Name),
+		IssueID:   string(query.Node.ProjectV2Item.Content.Issue.ID),
 	}, nil
 
 }
@@ -167,6 +200,22 @@ func (g *GithubClient) ProjectDetails(organization string, projectNumber int) (*
 					Name githubv4.String
 				} `graphql:"nodes"`
 			} `graphql:"issueTypes(first: 100)"`
+			IssueFields struct {
+				Nodes []struct {
+					IssueFieldDate struct {
+						ID   githubv4.String
+						Name githubv4.String
+					} `graphql:"... on IssueFieldDate"`
+					IssueFieldSingleSelect struct {
+						ID      githubv4.String
+						Name    githubv4.String
+						Options []struct {
+							ID   githubv4.String
+							Name githubv4.String
+						}
+					} `graphql:"... on IssueFieldSingleSelect"`
+				} `graphql:"nodes"`
+			} `graphql:"issueFields(first: 100)"`
 		} `graphql:"organization(login: $organization)"`
 	}
 	variables := map[string]interface{}{
@@ -224,6 +273,23 @@ func (g *GithubClient) ProjectDetails(organization string, projectNumber int) (*
 		issueTypeName := string(issueType.Name)
 		issueTypeID := string(issueType.ID)
 		projectDetails.TypeMapping.SetTypeID(issueTypeName, issueTypeID)
+	}
+
+	projectDetails.IssueFields = make(map[string]IssueField)
+	for _, field := range orgInfoQuery.Organization.IssueFields.Nodes {
+		if field.IssueFieldDate.Name != "" {
+			projectDetails.IssueFields[string(field.IssueFieldDate.Name)] = IssueField{ID: string(field.IssueFieldDate.ID)}
+		}
+		if field.IssueFieldSingleSelect.Name != "" {
+			options := make(map[string]string)
+			for _, option := range field.IssueFieldSingleSelect.Options {
+				options[string(option.Name)] = string(option.ID)
+			}
+			projectDetails.IssueFields[string(field.IssueFieldSingleSelect.Name)] = IssueField{
+				ID:      string(field.IssueFieldSingleSelect.ID),
+				Options: options,
+			}
+		}
 	}
 
 	return projectDetails, nil
@@ -326,6 +392,24 @@ func (g *GithubClient) AssignPullRequestToUser(pullRequestNodeID, login string) 
 	input := AddAssigneesToAssignableInput{
 		AssignableID: githubv4.ID(pullRequestNodeID),
 		AssigneeIDs:  []githubv4.ID{githubv4.ID(userQuery.User.ID)},
+	}
+	return g.client.Mutate(g.ctx, &mutation, input, nil)
+}
+
+func (g *GithubClient) SetOrClearIssueFieldValue(issueID string, value IssueFieldCreateOrUpdateInput) error {
+	if value.DateValue == nil && value.SingleSelectOptionID == nil {
+		clear := true
+		value.Delete = &clear
+	}
+
+	var mutation struct {
+		SetIssueFieldValue struct {
+			ClientMutationID githubv4.String
+		} `graphql:"setIssueFieldValue(input: $input)"`
+	}
+	input := SetIssueFieldValueInput{
+		IssueID:     githubv4.ID(issueID),
+		IssueFields: []IssueFieldCreateOrUpdateInput{value},
 	}
 	return g.client.Mutate(g.ctx, &mutation, input, nil)
 }
